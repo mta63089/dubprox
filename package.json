@@ -1,0 +1,9 @@
+{
+  "name": "dubprox",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A private-session, remote Chromium web proxy.",
+  "engines": { "node": ">=22.13.0" },
+  "scripts": { "start": "node --experimental-strip-types src/server.ts", "dev": "node --watch --experimental-strip-types src/server.ts", "test": "node --experimental-strip-types --test test/*.test.ts", "check": "node --experimental-strip-types --check src/server.ts && node --experimental-strip-types --check src/browser.ts && node --experimental-strip-types --check src/egress.ts && node --check public/app.js" }
+}
