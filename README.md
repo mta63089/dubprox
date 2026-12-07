@@ -1,6 +1,6 @@
 # Dubprox
 
-**Go ghost. Stay curious.** A cyberpunk-inspired remote web browser and HTTP(S) proxy, built with Node.js, TypeScript, Chromium, native browser APIs and CSS. No API key, database, account, npm dependencies, or third-party frontend scripts are required.
+A minimalist remote web browser and HTTP(S) proxy, built with Node.js, TypeScript, Chromium, native browser APIs and CSS. No API key, database, account, npm dependencies, or third-party frontend scripts are required.
 
 ## Quick start (Linux)
 
@@ -25,7 +25,7 @@ On Ubuntu 24.04, if you use Google Chrome rather than Chromium:
 CHROMIUM_PATH=/usr/bin/google-chrome pnpm start
 ```
 
-If using Ubuntu's Snap Chromium, it may have profile/namespace restrictions; use a current non-Snap Google Chrome installation or a dedicated Debian VM if it fails. `CHROMIUM_PATH` must point to a Chromium-compatible executable. No package installation is needed for the JS/TS code itself. `pnpm dev` watches backend files. Open **http://localhost:3000** and enter a website URL. The first request starts Chromium.
+If using Ubuntu's Snap Chromium, it may have profile/namespace restrictions; use a current non-Snap Google Chrome installation or a dedicated Debian VM if it fails. `CHROMIUM_PATH` must point to a Chromium-compatible executable. No package installation is needed for the JS/TS code itself. `pnpm dev` watches backend files. Open **<http://localhost:3000>** and enter a website URL. The first request starts Chromium.
 
 To configure the environment, copy `.env.example` to `.env`, adjust the values, then use:
 
@@ -38,12 +38,12 @@ The `start` script reads environment variables exported by your shell; it does n
 ## Features
 
 - Real remote Chromium: links, redirects, relative URLs, page scripts, forms, and same-page navigation run remotely without rewriting website content.
-- Minimal toolbar: back, forward, reload, editable address, loading indicator, page title, session timer.
+- Compact toolbar: back, forward, reload, editable address, bookmark, loading indicator, tools and session termination. Page title and session timer are available in the tools menu.
 - Temporary isolated browser profiles with cookies retained during the session and removed on clean termination.
 - Session history panel (stored only in the current frontend instance), local bookmarks, and copy destination URL.
 - Desktop/mobile viewport sizes, full-screen mode, JPEG snapshots of the remote viewport.
 - Session termination, automatic expiration, and a home screen that can resume the session by opening a URL.
-- Ghost identity, animated orbital art, drifting gradients, entrance transitions, loading indicators, responsive layout, reduced-motion support.
+- Minimal ghost identity, subtle signal echoes, address-field interactions, loading indicators, responsive layout and reduced-motion support.
 
 ## Architecture
 
@@ -81,15 +81,15 @@ dubprox.example.com {
 
 This Caddy example handles TLS and routing only; it does not implement the worker isolation or firewall described above. Behind a reverse proxy, the built-in creation rate limit treats the proxy's socket address as the client; implement genuine per-client rate limiting at the trusted edge. The project is not suitable for Cloudflare Pages or Workers alone (requires long-running Node processes, Chromium subprocesses, sockets and persistent streams). Cloudflare DNS or Tunnel can front a properly secured origin, but check provider acceptable-use rules first.
 
-| Environment variable | Default | Purpose |
-|---|---|---|
-| `HOST` | `127.0.0.1` | Bind interface |
-| `PORT` | `3000` | HTTP listener |
-| `CHROMIUM_PATH` | `chromium` | Chrome executable |
-| `MAX_SESSIONS` | `4` | Simultaneous Chromium processes |
-| `IDLE_MINUTES` | `10` | Time without interaction before expiry |
-| `SESSION_MINUTES` | `45` | Maximum session lifetime |
-| `PUBLIC_ORIGIN` | unset | Exact HTTPS origin for reverse-proxy deployments |
+| Environment variable | Default     | Purpose                                          |
+| -------------------- | ----------- | ------------------------------------------------ |
+| `HOST`               | `127.0.0.1` | Bind interface                                   |
+| `PORT`               | `3000`      | HTTP listener                                    |
+| `CHROMIUM_PATH`      | `chromium`  | Chrome executable                                |
+| `MAX_SESSIONS`       | `4`         | Simultaneous Chromium processes                  |
+| `IDLE_MINUTES`       | `10`        | Time without interaction before expiry           |
+| `SESSION_MINUTES`    | `45`        | Maximum session lifetime                         |
+| `PUBLIC_ORIGIN`      | unset       | Exact HTTPS origin for reverse-proxy deployments |
 
 Network limits: 250 MiB of proxied traffic, up to 64 upstream connections per session, public IPv4 only, standard HTTP/HTTPS ports, four remote tabs maximum. Actual memory/CPU/bandwidth requirements depend heavily on the sites and concurrency. Load test before increasing session limits. Process crashes or abrupt OS shutdown may leave temporary profile directories (`dubprox-*` in the OS temp directory); use an ephemeral volume and appropriate cleanup on startup/termination. Do not store sensitive data in these sessions. The operator can observe traffic metadata and remote browser content; this is not end-to-end privacy from the operator or an anonymity guarantee.
 

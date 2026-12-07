@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0 — Interface redesign
+
+- Replaced the marketing-style homepage with a single address field, small ghost identity and on-demand utilities.
+- Removed the header, slogan, feature strip, sample links, and footer.
+- Introduced a flat charcoal, coral and violet palette, custom ghost mark, and restrained interaction animations.
+- Reduced the browser toolbar and moved history, bookmarks, viewport mode, fullscreen and session status into the tools menu.
+- Preserved the existing proxy backend and session behavior.
+
 ## 1.0.0 — Initial implementation
 
 - Added animated landing page and original vector ghost branding.
