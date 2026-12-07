@@ -1,6 +1,6 @@
 {
   "name": "dubprox",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "description": "A private-session, remote Chromium web proxy.",
@@ -11,6 +11,10 @@
     "start": "node --experimental-strip-types src/server.ts",
     "dev": "node --watch --experimental-strip-types src/server.ts",
     "test": "node --experimental-strip-types --test test/*.test.ts",
-    "check": "node --experimental-strip-types --check src/server.ts && node --experimental-strip-types --check src/browser.ts && node --experimental-strip-types --check src/egress.ts && node --check public/app.js"
+    "check": "node --experimental-strip-types --check src/server.ts && node --experimental-strip-types --check src/browser.ts && node --experimental-strip-types --check src/egress.ts && node --experimental-strip-types --check src/display.ts && node --check public/viewer-utils.js && node --check public/app.js"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
   }
 }

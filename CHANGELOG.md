@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0 — Display and browsing reliability
+
+- Added adaptive connection-hint quality selection, manual quality presets, bounded viewport and high-DPI rendering.
+- Render decoded bitmaps at their native resolution and map input to CSS coordinates.
+- Improved frame decoding, resize synchronization, pointer/keyboard release and session expiration handling.
+- Added optional address-bar search providers and aggregate network/stream diagnostics.
+- Added connection-attempt rate limits, preserving DNS pinning, temporary profiles and existing access checks.
+- Added regression tests for display bounds, pointer mapping, search, quality and network limits.
+- Website verification remains controlled by destination sites.
+
 ## 1.1.0 — Interface redesign
 
 - Replaced the marketing-style homepage with a single address field, small ghost identity and on-demand utilities.

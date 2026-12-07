@@ -41,7 +41,9 @@ The `start` script reads environment variables exported by your shell; it does n
 - Compact toolbar: back, forward, reload, editable address, bookmark, loading indicator, tools and session termination. Page title and session timer are available in the tools menu.
 - Temporary isolated browser profiles with cookies retained during the session and removed on clean termination.
 - Session history panel (stored only in the current frontend instance), local bookmarks, and copy destination URL.
-- Desktop/mobile viewport sizes, full-screen mode, JPEG snapshots of the remote viewport.
+- Display-aware desktop viewport, fixed mobile layout, high-DPI rendering, full-screen mode, JPEG snapshots. Auto, Data saver, Balanced and Sharp modes are available in More tools.
+- Address-bar search with DuckDuckGo (default), Brave Search or Google; change the provider from the Search menu. Search terms are sent to the chosen engine through the remote browser.
+- Connection details show actual decoded frame resolution, stream counters, HTTP document status and aggregate network diagnostics.
 - Session termination, automatic expiration, and a home screen that can resume the session by opening a URL.
 - Minimal ghost identity, subtle signal echoes, address-field interactions, loading indicators, responsive layout and reduced-motion support.
 
@@ -91,7 +93,15 @@ This Caddy example handles TLS and routing only; it does not implement the worke
 | `SESSION_MINUTES`    | `45`        | Maximum session lifetime                         |
 | `PUBLIC_ORIGIN`      | unset       | Exact HTTPS origin for reverse-proxy deployments |
 
-Network limits: 250 MiB of proxied traffic, up to 64 upstream connections per session, public IPv4 only, standard HTTP/HTTPS ports, four remote tabs maximum. Actual memory/CPU/bandwidth requirements depend heavily on the sites and concurrency. Load test before increasing session limits. Process crashes or abrupt OS shutdown may leave temporary profile directories (`dubprox-*` in the OS temp directory); use an ephemeral volume and appropriate cleanup on startup/termination. Do not store sensitive data in these sessions. The operator can observe traffic metadata and remote browser content; this is not end-to-end privacy from the operator or an anonymity guarantee.
+Network limits: 30 new upstream connections per second per session (90-connection burst), 250 MiB of proxied traffic, up to 64 upstream connections per session, public IPv4 only, standard HTTP/HTTPS ports, four remote tabs maximum. Actual memory/CPU/bandwidth requirements depend heavily on the sites and concurrency. Load test before increasing session limits. Process crashes or abrupt OS shutdown may leave temporary profile directories (`dubprox-*` in the OS temp directory); use an ephemeral volume and appropriate cleanup on startup/termination. Do not store sensitive data in these sessions. The operator can observe traffic metadata and remote browser content; this is not end-to-end privacy from the operator or an anonymity guarantee.
+
+## Display and connection behavior
+
+Desktop sizing follows the available browser viewport. CSS viewport dimensions are capped at 2560 × 1600; raster size is bounded at 4.2 megapixels and scale at 2× to limit worker memory and bandwidth. Smaller displays and fractional device pixel ratios are supported. Actual Chromium screencast dimensions may be smaller than requested; the viewer displays the decoded bitmap without an intermediate low-resolution canvas. Mouse coordinates map back to CSS pixels, independent of raster scale. Mobile mode keeps a 390 × 844 CSS viewport.
+
+Automatic quality uses the local browser’s Network Information API when available (Data Saver and slow connections use Economy; otherwise Balanced). It is not a real-time congestion controller. Data saver uses 72% JPEG and every other frame; Balanced uses 90%; Sharp uses 96%. Quality settings and search engine preferences are stored locally, not browsing history or cookies. High-quality streams can consume substantial bandwidth. The session's remote profile is retained until explicit end or expiry; reconnecting does not create a new browser. Passive viewing still expires after the configured inactivity period.
+
+Third-party sites may challenge or block remote browsers and shared IP addresses. Dubprox supports manual interactions but does not bypass verification, spoof browser fingerprints, or automatically solve challenges. Connection details may help diagnose errors but cannot reveal a site's internal bot-scoring reasons. If verification fails repeatedly, stop retrying or use an alternative site/search provider. No promise of CAPTCHA compatibility is made.
 
 ## Testing
 
@@ -102,7 +112,7 @@ RUN_BROWSER_TESTS=1 pnpm test
 RUN_BROWSER_TESTS=1 RUN_NAVIGATION_TESTS=1 pnpm test
 ```
 
-`check` validates syntax (not a complete TypeScript typecheck). The default tests cover URL validation, blocked DNS answers, pinned outbound HTTP requests and API security. `RUN_BROWSER_TESTS=1` checks real Chromium launch, cookie isolation, frame streaming, screenshot and session termination. `RUN_NAVIGATION_TESTS=1` additionally tests click-through navigation, form submission, history and viewport changes using an isolated fixture and injected test-only resolver/dialer (no public network necessary). Use an unrestricted test Chromium with sandbox enabled. The Chromium fixture test was attempted in the build environment but its managed URL-block policy prevented navigation; it remains included and must be run on your machine. Session streaming smoke and three default tests passed in the build environment using the local-only test flag `CHROMIUM_NO_SANDBOX=1` because the build container runs as root. Do not use that flag on an internet-facing machine.
+`check` validates syntax (not a complete TypeScript typecheck). The default tests cover URL validation, blocked DNS answers, pinned outbound HTTP requests, API security, display bounds, coordinate mapping, search selection, quality preferences and aggregate connection rate limiting. `RUN_BROWSER_TESTS=1` checks real Chromium launch, cookie isolation, frame streaming, screenshot and session termination. `RUN_NAVIGATION_TESTS=1` additionally tests click-through navigation, form submission, history and viewport changes using an isolated fixture and injected test-only resolver/dialer (no public network necessary). Use an unrestricted test Chromium with sandbox enabled. The Chromium fixture test was attempted in the build environment but its managed URL-block policy prevented navigation; it remains included and must be run on your machine. Session streaming smoke was previously tested in the build environment using the local-only test flag `CHROMIUM_NO_SANDBOX=1` because the build container runs as root. Do not use that flag on an internet-facing machine.
 
 ## Current limitations
 

@@ -1,3 +1,9 @@
+import {
+  destination,
+  engines,
+  mapPointer,
+  qualityFor,
+} from "./viewer-utils.js";
 const $ = (id) => document.getElementById(id);
 const icons = {
   globe:
@@ -36,7 +42,6 @@ let state = null,
   active = false,
   launchBusy = false,
   history = [],
-  frameNumber = 0,
   streamEpoch = 0,
   toastTimer,
   lastMove = 0,
@@ -44,6 +49,26 @@ let state = null,
   sending = false,
   queueTimer = null,
   generation = 0;
+let preference = "auto",
+  engine = "duckduckgo",
+  resizeTimer,
+  displayBusy = false,
+  displayAgain = false,
+  lastDisplay = "",
+  displayedRevision = -1,
+  pendingFrame = null,
+  decoding = false;
+let streamConnected = false,
+  frameBytes = 0,
+  frames = 0,
+  lastFrameAt = 0;
+try {
+  preference = localStorage.getItem("dubprox-quality") ?? "auto";
+  engine = localStorage.getItem("dubprox-search") ?? "duckduckgo";
+} catch {}
+if (!["auto", "economy", "balanced", "sharp"].includes(preference))
+  preference = "auto";
+if (!Object.hasOwn(engines, engine)) engine = "duckduckgo";
 let bookmarks = [];
 try {
   const stored = JSON.parse(localStorage.getItem("dubprox-bookmarks") ?? "[]");
@@ -82,6 +107,9 @@ async function api(path, method = "GET", data) {
 }
 function showViewer() {
   active = true;
+  lastDisplay = "";
+  displayedRevision = -1;
+  scheduleDisplay();
   $("viewer").hidden = false;
   $("landing").hidden = true;
   $("screen-placeholder").hidden = false;
@@ -96,6 +124,15 @@ function showLanding(ended = false) {
   if (ended) {
     generation++;
     queue = [];
+    releaseLocalInput();
+    pendingFrame = null;
+    displayedRevision = -1;
+    lastDisplay = "";
+    streamConnected = false;
+    frameBytes = 0;
+    frames = 0;
+    lastFrameAt = 0;
+    clearTimeout(resizeTimer);
     active = false;
     state = null;
     history = [];
@@ -128,10 +165,14 @@ function updateState(next) {
     !next.back && next.tabs <= 1;
   document.querySelector('[data-action="forward"]').disabled = !next.forward;
   $("screen-wrap").classList.toggle("mobile", next.mobile);
-  if (canvas.width !== next.width || canvas.height !== next.height) {
-    canvas.width = next.width;
-    canvas.height = next.height;
+  if (previous?.revision !== next.revision) {
+    displayedRevision = -1;
+    pendingFrame = null;
+    queue = [];
+    releaseLocalInput();
   }
+  if (previous?.mobile !== next.mobile || (!previous?.ready && next.ready))
+    scheduleDisplay();
   if (next.url && /^https?:\/\//.test(next.url) && !next.loading) {
     const index = history.findIndex((v) => v.url === next.url);
     if (index >= 0) history.splice(index, 1);
@@ -140,23 +181,113 @@ function updateState(next) {
   }
   updateStar();
 }
+function displayRequest() {
+  const r = $("viewport").getBoundingClientRect();
+  return {
+    width: Math.round(r.width || document.documentElement.clientWidth),
+    height: Math.round(
+      r.height || Math.max(240, document.documentElement.clientHeight - 48),
+    ),
+    dpr: window.devicePixelRatio || 1,
+    quality: qualityFor(preference, navigator.connection),
+  };
+}
+function scheduleDisplay() {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(syncDisplay, 180);
+}
+async function syncDisplay() {
+  if (!active || $("viewer").hidden || !state?.ready) return;
+  if (displayBusy) {
+    displayAgain = true;
+    return;
+  }
+  const display = displayRequest();
+  const key = JSON.stringify(display);
+  if (key === lastDisplay) return;
+  displayBusy = true;
+  const current = generation;
+  try {
+    if ((await action("display", display, true)) && generation === current)
+      lastDisplay = key;
+  } finally {
+    displayBusy = false;
+    if (displayAgain) {
+      displayAgain = false;
+      scheduleDisplay();
+    }
+  }
+}
+new ResizeObserver(scheduleDisplay).observe($("viewport"));
+window.addEventListener("resize", scheduleDisplay);
+document.addEventListener("fullscreenchange", scheduleDisplay);
+navigator.connection?.addEventListener?.("change", scheduleDisplay);
+function drawNext() {
+  if (decoding || !pendingFrame) return;
+  const frame = pendingFrame;
+  pendingFrame = null;
+  decoding = true;
+  const image = new Image();
+  const done = () => {
+    decoding = false;
+    drawNext();
+  };
+  image.onload = () => {
+    try {
+      if (
+        frame.epoch !== streamEpoch ||
+        frame.revision !== state?.revision ||
+        !active
+      )
+        return;
+      if (
+        canvas.width !== image.naturalWidth ||
+        canvas.height !== image.naturalHeight
+      ) {
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+      }
+      ctx.drawImage(image, 0, 0);
+      displayedRevision = frame.revision;
+      frames++;
+      lastFrameAt = Date.now();
+      $("screen-placeholder").hidden = true;
+    } finally {
+      done();
+    }
+  };
+  image.onerror = done;
+  image.src = "data:image/jpeg;base64," + frame.data;
+}
 function connect() {
   source?.close();
+  pendingFrame = null;
+  streamConnected = false;
   const epoch = ++streamEpoch;
   source = new EventSource("/api/events");
+  source.onopen = () => {
+    if (epoch === streamEpoch) {
+      streamConnected = true;
+      scheduleDisplay();
+    }
+  };
   source.addEventListener("state", (e) => {
-    if (epoch === streamEpoch) updateState(JSON.parse(e.data));
+    if (epoch === streamEpoch) {
+      updateState(JSON.parse(e.data));
+    }
   });
   source.addEventListener("frame", (e) => {
     if (epoch !== streamEpoch) return;
-    const n = ++frameNumber;
-    const image = new Image();
-    image.onload = () => {
-      if (n !== frameNumber || epoch !== streamEpoch) return;
-      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-      $("screen-placeholder").hidden = true;
-    };
-    image.src = "data:image/jpeg;base64," + JSON.parse(e.data);
+    const frame = JSON.parse(e.data);
+    if (
+      !frame ||
+      frame.revision !== state?.revision ||
+      typeof frame.data !== "string"
+    )
+      return;
+    frameBytes += Math.floor((frame.data.length * 3) / 4);
+    pendingFrame = { ...frame, epoch };
+    drawNext();
   });
   source.addEventListener("ended", () => {
     if (epoch !== streamEpoch) return;
@@ -165,14 +296,16 @@ function connect() {
   });
   source.onerror = async () => {
     if (epoch !== streamEpoch) return;
+    streamConnected = false;
     try {
       const r = await api("status");
+      if (epoch !== streamEpoch) return;
       if (!r.active) {
         showLanding(true);
         toast("Your remote session has ended.");
       }
     } catch {
-      toast("Connection interrupted. Reconnecting…");
+      if (epoch === streamEpoch) toast("Connection interrupted. Reconnecting…");
     }
   };
 }
@@ -185,7 +318,10 @@ async function launch(raw) {
   $("launch-form").setAttribute("aria-busy", "true");
   button.setAttribute("aria-label", "Connecting");
   try {
-    const r = await api("session", "POST", { url: raw });
+    const r = await api("session", "POST", {
+      url: destination(raw, engine),
+      display: displayRequest(),
+    });
     expires = r.expires;
     showViewer();
     updateState(r.state);
@@ -201,13 +337,17 @@ async function launch(raw) {
   }
 }
 async function action(action, data = {}, quiet = false) {
+  const current = generation;
   try {
     await api("action", "POST", { action, ...data });
+    return current === generation;
   } catch (e) {
+    if (current !== generation) return false;
     if ([401, 410].includes(e.status)) {
       showLanding(true);
       toast("Your remote session has expired.");
     } else if (!quiet) toast(e.message);
+    return false;
   }
 }
 $("launch-form").addEventListener("submit", (e) => {
@@ -216,7 +356,7 @@ $("launch-form").addEventListener("submit", (e) => {
 });
 $("address-form").addEventListener("submit", (e) => {
   e.preventDefault();
-  void action("navigate", { url: $("address").value });
+  void action("navigate", { url: destination($("address").value, engine) });
   canvas.focus();
 });
 document
@@ -317,6 +457,9 @@ function renderPanel(kind) {
     bookmarks: "Bookmarks",
     tools: "More tools",
     about: "How it works",
+    display: "Display quality",
+    search: "Search engine",
+    diagnostics: "Connection details",
   }[kind];
   if (kind === "history" || kind === "bookmarks") {
     const entries = kind === "history" ? history : bookmarks;
@@ -371,6 +514,24 @@ function renderPanel(kind) {
     body.append(meta);
     updateClock();
     body.append(
+      tool(
+        "Display quality",
+        "Adjust resolution and streaming quality.",
+        "sparkles",
+        () => renderPanel("display"),
+      ),
+      tool(
+        "Search engine",
+        "Choose where address-bar searches go.",
+        "globe",
+        () => renderPanel("search"),
+      ),
+      tool(
+        "Connection details",
+        "View session and network diagnostics.",
+        "shield",
+        () => renderPanel("diagnostics"),
+      ),
       tool(
         "Session history",
         "Revisit pages from this session.",
@@ -450,6 +611,121 @@ function renderPanel(kind) {
         () => renderPanel("about"),
       ),
     );
+  } else if (kind === "display" || kind === "search") {
+    const options =
+      kind === "display"
+        ? [
+            [
+              "auto",
+              "Automatic",
+              "Balances quality using available connection information.",
+            ],
+            ["economy", "Data saver", "Lower bandwidth and frame rate."],
+            [
+              "balanced",
+              "Balanced",
+              "High-quality frames with display-aware resolution.",
+            ],
+            ["sharp", "Sharp", "Maximum JPEG quality; uses more bandwidth."],
+          ]
+        : [
+            ["duckduckgo", "DuckDuckGo", "Private search option."],
+            ["brave", "Brave Search", "Independent search index."],
+            [
+              "google",
+              "Google",
+              "Google Search; verification may be required.",
+            ],
+          ];
+    const selected = kind === "display" ? preference : engine;
+    for (const [value, name, desc] of options) {
+      const b = tool(
+        name,
+        desc,
+        value === selected ? "shield" : "globe",
+        () => {
+          if (kind === "display") {
+            preference = value;
+            try {
+              localStorage.setItem("dubprox-quality", value);
+            } catch {}
+            scheduleDisplay();
+          } else {
+            engine = value;
+            try {
+              localStorage.setItem("dubprox-search", value);
+            } catch {}
+          }
+          renderPanel(kind);
+        },
+      );
+      b.setAttribute("aria-pressed", String(value === selected));
+      body.append(b);
+    }
+    if (kind === "display" && state)
+      body.append(
+        element(
+          "p",
+          "panel-empty",
+          `Remote viewport: ${state.width} × ${state.height} CSS pixels · ${state.dpr}× scale. Last decoded frame: ${canvas.width} × ${canvas.height}.`,
+        ),
+      );
+  } else if (kind === "diagnostics") {
+    const detail = element("div", "about-text");
+    detail.append(element("p", "", "Loading session details…"));
+    body.append(detail);
+    const current = generation;
+    void api("diagnostics")
+      .then((d) => {
+        if (current !== generation || !detail.isConnected) return;
+        detail.replaceChildren();
+        for (const [label, value] of [
+          ["Stream", streamConnected ? "Connected" : "Reconnecting"],
+          ["Decoded frames", String(frames)],
+          ["Image data received", `${(frameBytes / 1048576).toFixed(1)} MiB`],
+          [
+            "Last decoded frame",
+            lastFrameAt
+              ? new Date(lastFrameAt).toLocaleTimeString()
+              : "None yet",
+          ],
+          [
+            "Browser viewport",
+            `${state?.width} × ${state?.height} @ ${state?.dpr}×`,
+          ],
+          ["Actual frame", `${canvas.width} × ${canvas.height}`],
+          ["HTTP document status", d.documentStatus || "Not available"],
+          ["Failed browser requests", d.failedRequests],
+          ["Last browser network error", d.lastNetworkError || "None reported"],
+          ["Proxy connection attempts", d.connectionAttempts],
+          ["Rejected or failed connections", d.blockedAttempts],
+          ["Rate-limited connections", d.rateLimited],
+          ["Proxied traffic", `${(d.bytes / 1048576).toFixed(1)} MiB`],
+        ]) {
+          const row = element("p");
+          row.append(
+            element("strong", "", label),
+            document.createElement("br"),
+            document.createTextNode(String(value)),
+          );
+          detail.append(row);
+        }
+        detail.append(
+          element(
+            "p",
+            "",
+            "A site can require verification or deny proxy access even when no network error is reported. Complete challenges manually or use another site.",
+          ),
+        );
+      })
+      .catch((e) => {
+        if (detail.isConnected) detail.textContent = e.message;
+      });
+    body.append(
+      tool("Refresh details", "Read the latest counters.", "refresh", () =>
+        renderPanel("diagnostics"),
+      ),
+    );
   } else {
     const copy = element("div", "about-text");
     for (const [title, description] of [
@@ -510,75 +786,118 @@ function mods(e) {
   );
 }
 function coords(e) {
-  const r = canvas.getBoundingClientRect();
-  const scale = Math.min(r.width / canvas.width, r.height / canvas.height);
-  const w = canvas.width * scale,
-    h = canvas.height * scale;
-  return {
-    x: (e.clientX - r.left - (r.width - w) / 2) / scale,
-    y: (e.clientY - r.top - (r.height - h) / 2) / scale,
-  };
+  return mapPointer(
+    canvas.getBoundingClientRect(),
+    canvas.width,
+    canvas.height,
+    state?.width ?? canvas.width,
+    state?.height ?? canvas.height,
+    e.clientX,
+    e.clientY,
+  );
+}
+const pressedKeys = new Map();
+let pointer = null;
+function releaseLocalInput() {
+  pointer = null;
+  pressedKeys.clear();
 }
 function enqueue(event) {
-  if (!active || !state?.ready) return;
+  if (!active || !state?.ready || displayedRevision !== state.revision) return;
   if (event.type === "mouseMoved" && queue.at(-1)?.type === "mouseMoved")
     queue[queue.length - 1] = event;
   else queue.push(event);
-  if (queue.length > 120) queue.splice(0, queue.length - 120);
-  if (!queueTimer) queueTimer = setTimeout(flush, 24);
+  if (queue.length > 120) {
+    const index = queue.findIndex(
+      (e) => e.type === "mouseMoved" || e.type === "mouseWheel",
+    );
+    if (index >= 0) queue.splice(index, 1);
+    else {
+      queue = [];
+      releaseLocalInput();
+      toast("Input connection overloaded. Click the page again.");
+      void action("releaseInput", {}, true);
+      return;
+    }
+  }
+  if (!queueTimer) queueTimer = setTimeout(flush, 16);
 }
 async function flush() {
   queueTimer = null;
   if (sending || !queue.length) return;
   sending = true;
   const current = generation;
+  const revision = state?.revision;
   const events = queue.splice(0, 30);
   try {
-    await action("input", { events }, true);
+    if (
+      !(await action("input", { events, revision }, true)) &&
+      current === generation &&
+      revision === state?.revision
+    ) {
+      queue = [];
+      releaseLocalInput();
+      toast("Input interrupted. Click the page to resume.");
+      await action("releaseInput", {}, true);
+    }
   } finally {
     sending = false;
-    if (current === generation && queue.length && !queueTimer)
-      queueTimer = setTimeout(flush, 10);
+    if (queue.length && !queueTimer) queueTimer = setTimeout(flush, 8);
   }
 }
 const buttonName = (e) => ["left", "middle", "right"][e.button] ?? "none";
 canvas.addEventListener("pointerdown", (e) => {
+  if (!state || displayedRevision !== state.revision) return;
   const p = coords(e);
-  if (p.x < 0 || p.y < 0 || p.x > canvas.width || p.y > canvas.height) return;
+  if (
+    p.x < 0 ||
+    p.y < 0 ||
+    p.x >= state.width ||
+    p.y >= state.height ||
+    pointer
+  )
+    return;
   e.preventDefault();
   canvas.focus();
   try {
     canvas.setPointerCapture(e.pointerId);
   } catch {}
+  pointer = { id: e.pointerId, button: buttonName(e), count: e.detail || 1, p };
   enqueue({
     type: "mousePressed",
     ...p,
-    button: buttonName(e),
+    button: pointer.button,
     buttons: e.buttons,
-    clickCount: e.detail || 1,
+    clickCount: pointer.count,
     modifiers: mods(e),
   });
 });
-canvas.addEventListener("pointerup", (e) => {
-  e.preventDefault();
+function finishPointer(e) {
+  if (!pointer || pointer.id !== e.pointerId) return;
+  const held = pointer;
+  pointer = null;
+  const p = e.type === "pointerup" ? coords(e) : held.p;
   enqueue({
     type: "mouseReleased",
-    ...coords(e),
-    button: buttonName(e),
-    buttons: e.buttons,
-    clickCount: e.detail || 1,
+    ...p,
+    button: held.button,
+    buttons: 0,
+    clickCount: held.count,
     modifiers: mods(e),
   });
+}
+canvas.addEventListener("pointerup", (e) => {
+  e.preventDefault();
+  finishPointer(e);
 });
+canvas.addEventListener("pointercancel", finishPointer);
+canvas.addEventListener("lostpointercapture", finishPointer);
 canvas.addEventListener("pointermove", (e) => {
-  if (performance.now() - lastMove < 40) return;
+  if (performance.now() - lastMove < 20) return;
   lastMove = performance.now();
-  enqueue({
-    type: "mouseMoved",
-    ...coords(e),
-    buttons: e.buttons,
-    modifiers: mods(e),
-  });
+  const p = coords(e);
+  if (pointer) pointer.p = p;
+  enqueue({ type: "mouseMoved", ...p, buttons: e.buttons, modifiers: mods(e) });
 });
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 canvas.addEventListener(
@@ -586,7 +905,11 @@ canvas.addEventListener(
   (e) => {
     e.preventDefault();
     const multiplier =
-      e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? canvas.height : 1;
+      e.deltaMode === 1
+        ? 16
+        : e.deltaMode === 2
+          ? (state?.height ?? canvas.height)
+          : 1;
     enqueue({
       type: "mouseWheel",
       ...coords(e),
@@ -607,6 +930,13 @@ canvas.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") return;
   if (e.key === "Escape" && document.fullscreenElement) return;
   e.preventDefault();
+  pressedKeys.set(e.code, {
+    type: "keyUp",
+    key: e.key,
+    code: e.code,
+    keyCode: e.keyCode,
+    modifiers: 0,
+  });
   enqueue({
     type: "keyDown",
     key: e.key,
@@ -625,6 +955,7 @@ canvas.addEventListener("keydown", (e) => {
 canvas.addEventListener("keyup", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") return;
   e.preventDefault();
+  pressedKeys.delete(e.code);
   enqueue({
     type: "keyUp",
     key: e.key,
@@ -639,6 +970,22 @@ canvas.addEventListener("paste", (e) => {
     type: "paste",
     text: e.clipboardData?.getData("text/plain") ?? "",
   });
+});
+canvas.addEventListener("blur", () => {
+  if (pointer) {
+    const p = pointer;
+    pointer = null;
+    enqueue({
+      type: "mouseReleased",
+      ...p.p,
+      button: p.button,
+      buttons: 0,
+      clickCount: p.count,
+      modifiers: 0,
+    });
+  }
+  for (const event of pressedKeys.values()) enqueue(event);
+  pressedKeys.clear();
 });
 function updateClock() {
   const clock = $("session-clock");

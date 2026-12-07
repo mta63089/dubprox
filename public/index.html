@@ -1,180 +1,74 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta name="theme-color" content="#151513" />
-    <meta
-      name="description"
-      content="Browse through a temporary remote browser with Dubprox."
-    />
-    <title>Dubprox</title>
-    <link rel="icon" href="/ghost.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/styles.css" />
-    <script type="module" src="/app.js"></script>
-  </head>
-  <body>
-    <main id="landing" class="landing">
-      <div class="entry">
-        <div class="identity">
-          <div class="ghost-signal" aria-hidden="true">
-            <span class="ghost-echo"></span
-            ><span class="ghost-echo echo-two"></span
-            ><span class="ghost-mark"></span>
-          </div>
-          <h1>dubprox<span>.</span></h1>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#151513">
+  <meta name="description" content="Browse through a temporary remote browser with Dubprox.">
+  <title>Dubprox</title>
+  <link rel="icon" href="/ghost.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main id="landing" class="landing">
+    <div class="entry">
+      <div class="identity">
+        <div class="ghost-signal" aria-hidden="true">
+          <span class="ghost-echo"></span><span class="ghost-echo echo-two"></span><span class="ghost-mark"></span>
         </div>
-        <form id="launch-form" class="launch-form">
-          <span class="input-icon" data-icon="globe" aria-hidden="true"></span>
-          <input
-            id="launch-url"
-            type="text"
-            inputmode="url"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="Enter a URL"
-            aria-label="Website address"
-            aria-describedby="launch-error"
-            required
-            maxlength="4096"
-          />
-          <button class="launch-button" type="submit" aria-label="Open website">
-            <span data-icon="arrow-right"></span>
-          </button>
-        </form>
-        <div class="entry-bottom">
-          <div id="launch-error" class="form-error" role="alert"></div>
-          <div class="entry-actions">
-            <button class="text-button" data-panel="bookmarks">
-              <span data-icon="bookmark"></span>Bookmarks
-            </button>
-            <button class="text-button" data-panel="about">
-              <span data-icon="shield"></span>Privacy
-            </button>
-          </div>
+        <h1>dubprox<span>.</span></h1>
+      </div>
+      <form id="launch-form" class="launch-form">
+        <span class="input-icon" data-icon="globe" aria-hidden="true"></span>
+        <input id="launch-url" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Enter a URL or search" aria-label="Website address or search" aria-describedby="launch-error" required maxlength="4096">
+        <button class="launch-button" type="submit" aria-label="Open website"><span data-icon="arrow-right"></span></button>
+      </form>
+      <div class="entry-bottom">
+        <div id="launch-error" class="form-error" role="alert"></div>
+        <div class="entry-actions">
+          <button class="text-button" data-panel="bookmarks"><span data-icon="bookmark"></span>Bookmarks</button>
+          <button class="text-button" data-panel="search"><span data-icon="globe"></span>Search</button>
+          <button class="text-button" data-panel="about"><span data-icon="shield"></span>Privacy</button>
         </div>
       </div>
-    </main>
-    <section id="viewer" class="viewer" hidden aria-label="Remote browser">
-      <header class="proxy-bar">
-        <button
-          class="mini-brand icon-btn"
-          id="home-button"
-          title="Return to home"
-          aria-label="Return to home"
-        >
-          <span class="ghost-mark" aria-hidden="true"></span>
-        </button>
-        <div class="bar-group">
-          <button
-            class="icon-btn"
-            data-action="back"
-            title="Back"
-            aria-label="Back"
-            data-icon="arrow-left"
-            disabled
-          ></button>
-          <button
-            class="icon-btn"
-            data-action="forward"
-            title="Forward"
-            aria-label="Forward"
-            data-icon="arrow-right"
-            disabled
-          ></button>
-          <button
-            class="icon-btn"
-            data-action="reload"
-            title="Reload"
-            aria-label="Reload"
-            data-icon="refresh"
-          ></button>
-        </div>
-        <form id="address-form" class="address-form">
-          <span
-            class="address-icon"
-            data-icon="globe"
-            aria-hidden="true"
-          ></span>
-          <input
-            id="address"
-            aria-label="Remote website address"
-            spellcheck="false"
-            autocomplete="off"
-            maxlength="4096"
-          />
-          <button
-            class="icon-btn"
-            type="submit"
-            title="Go to address"
-            aria-label="Go to address"
-            data-icon="arrow-right"
-          ></button>
-          <button
-            class="icon-btn"
-            type="button"
-            id="bookmark-button"
-            title="Bookmark website"
-            aria-label="Bookmark website"
-            data-icon="star"
-          ></button>
-        </form>
-        <button
-          class="icon-btn"
-          data-panel="tools"
-          title="More tools"
-          aria-label="More tools"
-          data-icon="more"
-        ></button>
-        <button
-          id="end-button"
-          class="end-button"
-          title="End and clear session"
-          aria-label="End and clear session"
-          data-icon="power"
-        ></button>
-        <div id="loading-line" class="loading-line" hidden></div>
-      </header>
-      <div class="viewport" id="viewport">
-        <div class="screen-wrap" id="screen-wrap">
-          <canvas
-            id="screen"
-            tabindex="0"
-            width="1366"
-            height="768"
-            aria-label="Remote browser display. Click to interact and type. Use the navigation bar to change websites."
-          ></canvas>
-          <div id="screen-placeholder" class="screen-placeholder">
-            <span class="ghost-mark" aria-hidden="true"></span>
-            <p>Connecting…</p>
-          </div>
-        </div>
-        <div id="viewer-error" class="viewer-error" hidden role="alert"></div>
+    </div>
+  </main>
+  <section id="viewer" class="viewer" hidden aria-label="Remote browser">
+    <header class="proxy-bar">
+      <button class="mini-brand icon-btn" id="home-button" title="Return to home" aria-label="Return to home"><span class="ghost-mark" aria-hidden="true"></span></button>
+      <div class="bar-group">
+        <button class="icon-btn" data-action="back" title="Back" aria-label="Back" data-icon="arrow-left" disabled></button>
+        <button class="icon-btn" data-action="forward" title="Forward" aria-label="Forward" data-icon="arrow-right" disabled></button>
+        <button class="icon-btn" data-action="reload" title="Reload" aria-label="Reload" data-icon="refresh"></button>
       </div>
-    </section>
-    <div id="toast" class="toast" role="status" hidden></div>
-    <dialog id="panel" aria-labelledby="panel-title">
-      <div class="panel-header">
-        <h2 id="panel-title"></h2>
-        <button
-          class="icon-btn"
-          id="close-panel"
-          aria-label="Close panel"
-          data-icon="x"
-        ></button>
+      <form id="address-form" class="address-form">
+        <span class="address-icon" data-icon="globe" aria-hidden="true"></span>
+        <input id="address" aria-label="Remote website address" spellcheck="false" autocomplete="off" maxlength="4096">
+        <button class="icon-btn" type="submit" title="Go to address" aria-label="Go to address" data-icon="arrow-right"></button>
+        <button class="icon-btn" type="button" id="bookmark-button" title="Bookmark website" aria-label="Bookmark website" data-icon="star"></button>
+      </form>
+      <button class="icon-btn" data-panel="tools" title="More tools" aria-label="More tools" data-icon="more"></button>
+      <button id="end-button" class="end-button" title="End and clear session" aria-label="End and clear session" data-icon="power"></button>
+      <div id="loading-line" class="loading-line" hidden></div>
+    </header>
+    <div class="viewport" id="viewport">
+      <div class="screen-wrap" id="screen-wrap">
+        <canvas id="screen" tabindex="0" width="1366" height="768" aria-label="Remote browser display. Click to interact and type. Use the navigation bar to change websites."></canvas>
+        <div id="screen-placeholder" class="screen-placeholder"><span class="ghost-mark" aria-hidden="true"></span><p>Connecting…</p></div>
       </div>
-      <div id="panel-content"></div>
-    </dialog>
-    <dialog id="confirm-dialog" aria-labelledby="confirm-title">
-      <div class="panel-header"><h2 id="confirm-title">End session?</h2></div>
-      <p>
-        This closes your remote browser and clears its temporary cookies, page
-        history and session data. Your local bookmarks stay saved.
-      </p>
-      <div class="dialog-actions">
-        <button class="secondary-button" id="cancel-end">Keep browsing</button
-        ><button class="primary-button" id="confirm-end">End session</button>
-      </div>
-    </dialog>
-  </body>
+      <div id="viewer-error" class="viewer-error" hidden role="alert"></div>
+    </div>
+  </section>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <dialog id="panel" aria-labelledby="panel-title">
+    <div class="panel-header"><h2 id="panel-title"></h2><button class="icon-btn" id="close-panel" aria-label="Close panel" data-icon="x"></button></div>
+    <div id="panel-content"></div>
+  </dialog>
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title">
+    <div class="panel-header"><h2 id="confirm-title">End session?</h2></div>
+    <p>This closes your remote browser and clears its temporary cookies, page history and session data. Your local bookmarks stay saved.</p>
+    <div class="dialog-actions"><button class="secondary-button" id="cancel-end">Keep browsing</button><button class="primary-button" id="confirm-end">End session</button></div>
+  </dialog>
+</body>
 </html>
