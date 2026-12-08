@@ -4,11 +4,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
+import { SessionAudio } from "./audio.ts";
 import type { DisplayRequest } from "./display.ts";
 import { castOptions, desktop, normalizeDisplay } from "./display.ts";
 import type { EgressOptions } from "./egress.ts";
 import { createEgress, parseDestination } from "./egress.ts";
-
+import { externalLinkGuard, externalScheme } from "./navigation.ts";
 type JSONMap = Record<string, any>;
 type Pending = {
   resolve: (x: any) => void;
@@ -116,6 +117,8 @@ export class RemoteBrowser extends EventEmitter {
   private documentStatus = 0;
   private mainFrameId = "";
   private networkError = "";
+  private externalNoticeAt = 0;
+  private audio: SessionAudio;
   state: BrowserState = {
     url: "",
     title: "",
@@ -135,8 +138,15 @@ export class RemoteBrowser extends EventEmitter {
       ? { data: this.frame, revision: this.frameRevision }
       : null;
   }
+  get audioState() {
+    return this.audio.state;
+  }
+  streamAudio(res: import("node:http").ServerResponse) {
+    return this.audio.stream(res);
+  }
   get diagnostics() {
     return {
+      audio: this.audioState,
       failedRequests: this.failures,
       documentStatus: this.documentStatus,
       lastNetworkError: this.networkError,
@@ -153,8 +163,10 @@ export class RemoteBrowser extends EventEmitter {
     process: ReturnType<typeof spawn>,
     profile: string,
     egress: Awaited<ReturnType<typeof createEgress>>,
+    audio: SessionAudio,
   ) {
     super();
+    this.audio = audio;
     this.cdp = cdp;
     this.process = process;
     this.profile = profile;
@@ -176,14 +188,17 @@ export class RemoteBrowser extends EventEmitter {
       noSandbox?: boolean;
       egress?: EgressOptions;
       display?: DisplayRequest;
+      audio?: boolean;
     } = {},
   ) {
     const egress = await createEgress(opts.egress);
     let profile = "";
     let child: ReturnType<typeof spawn> | undefined;
     let remote: RemoteBrowser | undefined;
+    let audio: SessionAudio | undefined;
     try {
       profile = await mkdtemp(join(tmpdir(), "dubprox-"));
+      audio = await SessionAudio.create(profile, opts.audio ?? false);
       const args = [
         "--headless=new",
         "--remote-debugging-pipe",
@@ -203,7 +218,7 @@ export class RemoteBrowser extends EventEmitter {
         "--no-default-browser-check",
         "--no-pings",
         "--disable-features=MediaRouter,Translate,OptimizationHints,AutofillServerCommunication",
-        "--mute-audio",
+        ...(audio.state === "available" ? [] : ["--mute-audio"]),
         `--window-size=${desktop.width},${desktop.height}`,
         ...(opts.noSandbox ? ["--no-sandbox"] : []),
         "about:blank",
@@ -218,6 +233,7 @@ export class RemoteBrowser extends EventEmitter {
             HOME: profile,
             LANG: "C.UTF-8",
             TMPDIR: profile,
+            ...(audio.state === "available" ? audio.env : {}),
           },
           detached: process.platform !== "win32",
         },
@@ -229,7 +245,7 @@ export class RemoteBrowser extends EventEmitter {
       );
       child.on("error", () => cdp.stop());
       child.on("exit", () => cdp.stop());
-      remote = new RemoteBrowser(cdp, child, profile, egress);
+      remote = new RemoteBrowser(cdp, child, profile, egress, audio);
       remote.displayRequest = opts.display ?? {};
       await cdp.send("Browser.getVersion");
       await cdp.send("Browser.setDownloadBehavior", { behavior: "deny" });
@@ -247,6 +263,7 @@ export class RemoteBrowser extends EventEmitter {
       else {
         egress.close();
         child?.kill();
+        await audio?.close();
         if (profile)
           await rm(profile, { recursive: true, force: true }).catch(() => {});
       }
@@ -279,6 +296,15 @@ export class RemoteBrowser extends EventEmitter {
       this.mainFrameId = tree.frameTree?.frame?.id ?? "";
       this.documentStatus = 0;
       await this.call("Runtime.enable");
+      await this.call("Runtime.addBinding", {
+        name: "dubproxExternalNotice",
+        executionContextName: "dubprox-navigation",
+      });
+      await this.call("Page.addScriptToEvaluateOnNewDocument", {
+        source: externalLinkGuard,
+        worldName: "dubprox-navigation",
+        runImmediately: true,
+      });
       await this.call("Network.enable");
       await this.call("Page.setLifecycleEventsEnabled", { enabled: true });
       await this.setViewport(this.state.mobile, false);
@@ -324,6 +350,15 @@ export class RemoteBrowser extends EventEmitter {
   private laterRefresh() {
     if (this.updateTimer) clearTimeout(this.updateTimer);
     this.updateTimer = setTimeout(() => void this.refresh(), 150);
+  }
+  private reportExternal(value: unknown) {
+    const scheme = externalScheme(value);
+    if (!scheme || Date.now() - this.externalNoticeAt < 1000) return;
+    this.externalNoticeAt = Date.now();
+    this.state.loading = false;
+    this.state.error = `External ${scheme}: links are not opened on the remote host.`;
+    this.publish();
+    this.laterCapture();
   }
   private onEvent(m: JSONMap) {
     if (this.closing) return;
@@ -372,6 +407,28 @@ export class RemoteBrowser extends EventEmitter {
       return;
     }
     if (m.sessionId !== this.sid) return;
+    if (
+      m.method === "Runtime.bindingCalled" &&
+      p.name === "dubproxExternalNotice"
+    ) {
+      this.reportExternal(p.payload);
+      return;
+    }
+    if (
+      (m.method === "Page.frameRequestedNavigation" ||
+        m.method === "Page.windowOpen") &&
+      externalScheme(p.url)
+    ) {
+      this.reportExternal(p.url);
+      void this.call("Page.stopLoading").catch(() => {});
+      return;
+    }
+    if (
+      m.method === "Network.requestWillBeSent" &&
+      p.type === "Document" &&
+      p.frameId === this.mainFrameId
+    )
+      this.documentStatus = 0;
     if (m.method === "Network.loadingFailed" && !p.canceled) {
       this.failures++;
       this.networkError = String(
@@ -399,13 +456,17 @@ export class RemoteBrowser extends EventEmitter {
       this.laterRefresh();
       this.laterCapture();
     }
-    if (m.method === "Page.frameStartedLoading") {
+    if (
+      m.method === "Page.frameStartedLoading" &&
+      p.frameId === this.mainFrameId
+    ) {
       this.state.loading = true;
       this.publish();
     }
     if (
       m.method === "Page.loadEventFired" ||
-      m.method === "Page.frameStoppedLoading"
+      (m.method === "Page.frameStoppedLoading" &&
+        p.frameId === this.mainFrameId)
     ) {
       this.state.loading = false;
       this.publish();
@@ -469,7 +530,16 @@ export class RemoteBrowser extends EventEmitter {
       await this.cdp.send("Target.closeTarget", { targetId: this.target });
     }
   }
+  async stopLoading() {
+    this.state.loading = false;
+    this.state.error = "";
+    await this.call("Page.stopLoading");
+    this.publish();
+    this.laterCapture();
+    this.laterRefresh();
+  }
   async reload() {
+    this.documentStatus = 0;
     this.state.error = "";
     await this.call("Page.reload");
     this.laterRefresh();
@@ -652,6 +722,7 @@ export class RemoteBrowser extends EventEmitter {
       });
     });
     this.cdp.stop();
+    await this.audio.close();
     await rm(this.profile, {
       recursive: true,
       force: true,

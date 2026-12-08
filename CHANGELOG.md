@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.0 — Compatibility and diagnostics
+
+- Added categorized egress failures, bounded configurable server quotas and traffic exhaustion reporting. Existing DNS pinning and public-address rules remain enabled.
+- Added an independent stop-loading action, main-frame loading/status tracking and a direct-browser option with explicit privacy warning.
+- Added isolated-world external link guard and best-effort external navigation notification; no host application handoff.
+- Added optional per-session PulseAudio/Ogg Opus streaming, disabled by default; live playback requires local validation.
+- Added strict TypeScript check command, corrected HTTP header typing and preserved existing development dependencies.
+- Added regression coverage for external links, diagnostics, quota exhaustion, audio-disabled mode and session authorization.
+- WebRTC, download support, production worker isolation and unrestricted navigation testing remain outstanding. Website verification is not bypassed.
+
 ## 1.2.0 — Display and browsing reliability
 
 - Added adaptive connection-hint quality selection, manual quality presets, bounded viewport and high-DPI rendering.

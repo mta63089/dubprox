@@ -1,6 +1,6 @@
 # Dubprox
 
-A minimalist remote web browser and HTTP(S) proxy, built with Node.js, TypeScript, Chromium, native browser APIs and CSS. No API key, database, account, npm dependencies, or third-party frontend scripts are required.
+A minimalist remote web browser and HTTP(S) proxy, built with Node.js, TypeScript, Chromium, native browser APIs and CSS. No API key, database, account, runtime npm dependencies, or third-party frontend scripts are required. TypeScript and Node.js definitions are development dependencies.
 
 ## Quick start (Linux)
 
@@ -43,7 +43,9 @@ The `start` script reads environment variables exported by your shell; it does n
 - Session history panel (stored only in the current frontend instance), local bookmarks, and copy destination URL.
 - Display-aware desktop viewport, fixed mobile layout, high-DPI rendering, full-screen mode, JPEG snapshots. Auto, Data saver, Balanced and Sharp modes are available in More tools.
 - Address-bar search with DuckDuckGo (default), Brave Search or Google; change the provider from the Search menu. Search terms are sent to the chosen engine through the remote browser.
-- Connection details show actual decoded frame resolution, stream counters, HTTP document status and aggregate network diagnostics.
+- Connection details show actual decoded frame resolution, stream counters, HTTP document status, failure categories and network quota usage.
+- Stop loading from the toolbar or tools menu. External-protocol links are intercepted where possible rather than launching host applications. Open a website locally only after explicit confirmation (direct traffic is not proxied).
+- Optional experimental audio streaming from a dedicated per-session PulseAudio sink.
 - Session termination, automatic expiration, and a home screen that can resume the session by opening a URL.
 - Minimal ghost identity, subtle signal echoes, address-field interactions, loading indicators, responsive layout and reduced-motion support.
 
@@ -83,17 +85,48 @@ dubprox.example.com {
 
 This Caddy example handles TLS and routing only; it does not implement the worker isolation or firewall described above. Behind a reverse proxy, the built-in creation rate limit treats the proxy's socket address as the client; implement genuine per-client rate limiting at the trusted edge. The project is not suitable for Cloudflare Pages or Workers alone (requires long-running Node processes, Chromium subprocesses, sockets and persistent streams). Cloudflare DNS or Tunnel can front a properly secured origin, but check provider acceptable-use rules first.
 
-| Environment variable | Default     | Purpose                                          |
-| -------------------- | ----------- | ------------------------------------------------ |
-| `HOST`               | `127.0.0.1` | Bind interface                                   |
-| `PORT`               | `3000`      | HTTP listener                                    |
-| `CHROMIUM_PATH`      | `chromium`  | Chrome executable                                |
-| `MAX_SESSIONS`       | `4`         | Simultaneous Chromium processes                  |
-| `IDLE_MINUTES`       | `10`        | Time without interaction before expiry           |
-| `SESSION_MINUTES`    | `45`        | Maximum session lifetime                         |
-| `PUBLIC_ORIGIN`      | unset       | Exact HTTPS origin for reverse-proxy deployments |
+| Environment variable | Default | Purpose |
+|---|---|---|
+| `HOST` | `127.0.0.1` | Bind interface |
+| `PORT` | `3000` | HTTP listener |
+| `CHROMIUM_PATH` | `chromium` | Chrome executable |
+| `MAX_SESSIONS` | `4` | Simultaneous Chromium processes |
+| `IDLE_MINUTES` | `10` | Time without interaction before expiry |
+| `SESSION_MINUTES` | `45` | Maximum session lifetime |
+| `PUBLIC_ORIGIN` | unset | Exact HTTPS origin for reverse-proxy deployments |
 
-Network limits: 30 new upstream connections per second per session (90-connection burst), 250 MiB of proxied traffic, up to 64 upstream connections per session, public IPv4 only, standard HTTP/HTTPS ports, four remote tabs maximum. Actual memory/CPU/bandwidth requirements depend heavily on the sites and concurrency. Load test before increasing session limits. Process crashes or abrupt OS shutdown may leave temporary profile directories (`dubprox-*` in the OS temp directory); use an ephemeral volume and appropriate cleanup on startup/termination. Do not store sensitive data in these sessions. The operator can observe traffic metadata and remote browser content; this is not end-to-end privacy from the operator or an anonymity guarantee.
+Default network limits: 30 new upstream connections per second per session (90-connection burst), 250 MiB of proxied traffic, up to 64 upstream connections per session, public IPv4 only, standard HTTP/HTTPS ports, four remote tabs maximum. Actual memory/CPU/bandwidth requirements depend heavily on the sites and concurrency. Load test before increasing session limits. Process crashes or abrupt OS shutdown may leave temporary profile directories (`dubprox-*` in the OS temp directory); use an ephemeral volume and appropriate cleanup on startup/termination. Do not store sensitive data in these sessions. The operator can observe traffic metadata and remote browser content; this is not end-to-end privacy from the operator or an anonymity guarantee.
+
+The following additional environment variables are server-side only. Invalid or out-of-range values fall back to the defaults. Do not raise quotas solely to work around website security decisions.
+
+| Variable | Default | Allowed range |
+| --- | --- | --- |
+| `PROXY_MAX_MIB` | 250 | 50–4096 |
+| `PROXY_MAX_CONNECTIONS` | 64 | 16–128 |
+| `PROXY_CONNECTION_RATE` | 30 | 5–60 connections/second |
+| `PROXY_CONNECTION_BURST` | 90 | 10–180 connections |
+| `PROXY_AUDIO` | 0 | Set to `1` to enable experimental audio |
+
+Connection details reports policy rejections, DNS failures, connection errors, concurrency limits, rate limits and traffic-budget exhaustion. These are cumulative event counters; a failed connection can generate multiple error events. A destination HTTP 503 with no local limit or connection errors is evidence of a response from the destination or an upstream service, not necessarily a bot block. No automatic retries or challenge bypass are performed.
+
+## Experimental audio (Linux)
+
+Audio is disabled by default. The optional path launches a separate PulseAudio daemon and null sink for each session, using a private runtime directory, Unix socket and cookie. FFmpeg encodes the session monitor to Ogg/Opus for one authenticated listener. It does not use the host's default microphone or speaker monitor. It is not a process isolation boundary; dedicated workers remain necessary for production.
+
+Check for the required executables and encoder:
+
+```bash
+command -v pulseaudio && command -v ffmpeg
+ffmpeg -hide_banner -encoders | grep libopus
+```
+
+On a dedicated Linux server install the appropriate PulseAudio and FFmpeg packages if missing. Do not replace a desktop's existing PipeWire/PulseAudio stack without checking its package dependencies. Enable audio before launching a new browsing session:
+
+```bash
+PROXY_AUDIO=1 pnpm dev
+```
+
+Then choose **More tools → Enable audio**. Toggle the same menu item to mute. If audio startup fails, the browser falls back to muted mode; Connection details reports availability. Snap Chromium confinement, missing PulseAudio support, and browser Ogg/Opus support may affect playback. The JPEG and audio streams are independent, so synchronization and playback latency are not guaranteed. Full audio playback has not yet been verified in the build environment (PulseAudio daemon unavailable).
 
 ## Display and connection behavior
 
@@ -106,17 +139,20 @@ Third-party sites may challenge or block remote browsers and shared IP addresses
 ## Testing
 
 ```bash
+pnpm install
 pnpm check
+pnpm typecheck
 pnpm test
 RUN_BROWSER_TESTS=1 pnpm test
 RUN_BROWSER_TESTS=1 RUN_NAVIGATION_TESTS=1 pnpm test
 ```
 
-`check` validates syntax (not a complete TypeScript typecheck). The default tests cover URL validation, blocked DNS answers, pinned outbound HTTP requests, API security, display bounds, coordinate mapping, search selection, quality preferences and aggregate connection rate limiting. `RUN_BROWSER_TESTS=1` checks real Chromium launch, cookie isolation, frame streaming, screenshot and session termination. `RUN_NAVIGATION_TESTS=1` additionally tests click-through navigation, form submission, history and viewport changes using an isolated fixture and injected test-only resolver/dialer (no public network necessary). Use an unrestricted test Chromium with sandbox enabled. The Chromium fixture test was attempted in the build environment but its managed URL-block policy prevented navigation; it remains included and must be run on your machine. Session streaming smoke was previously tested in the build environment using the local-only test flag `CHROMIUM_NO_SANDBOX=1` because the build container runs as root. Do not use that flag on an internet-facing machine.
+`check` validates syntax; `typecheck` runs strict TypeScript checking without emitting code. The default tests cover URL validation, blocked DNS answers, pinned outbound HTTP requests, API security, display bounds, coordinate mapping, search selection, quality preferences aggregate connection rate limiting, failure classification, external-link handling, audio-disabled behavior and session authorization. `RUN_BROWSER_TESTS=1` checks real Chromium launch, cookie isolation, frame streaming, screenshot and session termination. `RUN_NAVIGATION_TESTS=1` additionally tests click-through navigation, form submission, history and viewport changes using an isolated fixture and injected test-only resolver/dialer (no public network necessary). Use an unrestricted test Chromium with sandbox enabled. The Chromium fixture test was attempted in the build environment but its managed URL-block policy prevented navigation; it remains included and must be run on your machine. Session streaming smoke was previously tested in the build environment using the local-only test flag `CHROMIUM_NO_SANDBOX=1` because the build container runs as root. Do not use that flag on an internet-facing machine.
 
 ## Current limitations
 
-- The viewer streams pixels, not local DOM; remote text selection/copy, browser accessibility semantics, native dialogs, file uploads/downloads, audio, DRM and advanced touch/IME input are not implemented. Clipboard paste of text is supported on compatible local browsers.
+- The viewer streams pixels, not local DOM; remote text selection/copy, browser accessibility semantics, native dialogs, file uploads/downloads, DRM and advanced touch/IME input are not implemented. Audio is experimental and separately streamed; synchronized WebRTC media is not implemented. Clipboard paste of text is supported on compatible local browsers.
+- External-protocol navigation is intercepted on a best-effort basis; Dubprox does not launch torrent clients, mail clients or other host programs. Host application execution must also be prevented by the production worker sandbox.
 - Some anti-bot/login systems, IPv6-only sites, websites on nonstandard ports, plaintext WebSocket connections, browser permission requests and certain pop-up flows may not work. New tabs switch the view to the newest popup; back can return to an earlier tab when its navigation history is exhausted.
 - Browser navigation is not yet verified on unrestricted websites in the build environment, and the project has not undergone a security audit or production load testing.
 

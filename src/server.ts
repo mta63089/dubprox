@@ -15,7 +15,7 @@ const staticFiles: Record<string, [string, string]> = {
 };
 const root = fileURLToPath(new URL("../public/", import.meta.url));
 const policy =
-  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 function num(
   value: string | undefined,
   fallback: number,
@@ -45,7 +45,7 @@ async function body(req: IncomingMessage) {
   const chunks: Buffer[] = [];
   for await (const c of req) {
     count += c.length;
-    if (count > 100_000) throw new Error("Request too large");
+    if (count > 100000) throw new Error("Request too large");
     chunks.push(c);
   }
   return JSON.parse(Buffer.concat(chunks).toString() || "{}");
@@ -91,15 +91,28 @@ export function createApp(
     lifeMs?: number;
     publicOrigin?: string;
     secureCookie?: boolean;
+    audio?: boolean;
   } = {},
 ) {
   const sessions = new Map<string, Session>();
-  const creation = new Map<string, { count: number; until: number }>();
+  const creation = new Map<
+    string,
+    {
+      count: number;
+      until: number;
+    }
+  >();
   let pending = 0;
   let stopping = false;
   const max = opts.maxSessions ?? num(process.env.MAX_SESSIONS, 4, 1, 100),
-    idle = opts.idleMs ?? num(process.env.IDLE_MINUTES, 10, 1, 120) * 60_000,
-    life = opts.lifeMs ?? num(process.env.SESSION_MINUTES, 45, 1, 240) * 60_000;
+    idle = opts.idleMs ?? num(process.env.IDLE_MINUTES, 10, 1, 120) * 60000,
+    life = opts.lifeMs ?? num(process.env.SESSION_MINUTES, 45, 1, 240) * 60000;
+  const egress = opts.egress ?? {
+    maxBytes: num(process.env.PROXY_MAX_MIB, 250, 50, 4096) * 1048576,
+    maxConnections: num(process.env.PROXY_MAX_CONNECTIONS, 64, 16, 128),
+    connectionRate: num(process.env.PROXY_CONNECTION_RATE, 30, 5, 60),
+    connectionBurst: num(process.env.PROXY_CONNECTION_BURST, 90, 10, 180),
+  };
   const origin = opts.publicOrigin ?? process.env.PUBLIC_ORIGIN;
   const secure = opts.secureCookie ?? (origin?.startsWith("https://") || false);
   function setCookie(res: ServerResponse, id: string) {
@@ -115,7 +128,7 @@ export function createApp(
         s.clients.delete(res);
         continue;
       }
-      if (res.writableLength > 4_000_000) {
+      if (res.writableLength > 4000000) {
         if (event === "frame") continue;
         res.end();
         s.clients.delete(res);
@@ -216,7 +229,7 @@ export function createApp(
         const now = Date.now();
         let limit = creation.get(ip);
         if (!limit || limit.until < now) {
-          limit = { count: 0, until: now + 60_000 };
+          limit = { count: 0, until: now + 60000 };
           creation.set(ip, limit);
         }
         if (limit.count >= 5) {
@@ -239,8 +252,9 @@ export function createApp(
             chrome: opts.chrome,
             noSandbox:
               opts.noSandbox ?? process.env.CHROMIUM_NO_SANDBOX === "1",
-            egress: opts.egress,
+            egress,
             display,
+            audio: opts.audio ?? process.env.PROXY_AUDIO === "1",
           });
           if (stopping) {
             await browser.close();
@@ -298,6 +312,21 @@ export function createApp(
             `event: frame\ndata: ${JSON.stringify(s.browser.frameEvent)}\n\n`,
           );
         res.on("close", () => s.clients.delete(res));
+        return;
+      }
+      if (req.method === "GET" && path === "/api/audio") {
+        if (!s.browser.streamAudio(res))
+          json(res, 409, { error: "Audio unavailable or already playing." });
+        return;
+      }
+      if (req.method === "POST" && path === "/api/stop") {
+        if (!take(s)) {
+          json(res, 429, { error: "Too many requests." });
+          return;
+        }
+        s.touched = Date.now();
+        await s.browser.stopLoading();
+        json(res, 200, { ok: true });
         return;
       }
       if (req.method === "GET" && path === "/api/diagnostics") {
@@ -389,19 +418,19 @@ export function createApp(
       else res.end();
     }
   });
-  server.requestTimeout = 45_000;
-  server.headersTimeout = 15_000;
+  server.requestTimeout = 45000;
+  server.headersTimeout = 15000;
   const timer = setInterval(() => {
     const now = Date.now();
     for (const s of sessions.values()) {
       if (now - s.created > life || now - s.touched > idle) void remove(s);
       else
         for (const r of s.clients)
-          if (!r.destroyed && r.writableLength < 100_000)
+          if (!r.destroyed && r.writableLength < 100000)
             r.write(": heartbeat\n\n");
     }
     for (const [ip, v] of creation) if (v.until < now) creation.delete(ip);
-  }, 10_000);
+  }, 10000);
   timer.unref();
   return {
     server,

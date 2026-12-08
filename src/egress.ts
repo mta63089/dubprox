@@ -2,7 +2,6 @@ import { lookup } from "node:dns/promises";
 import http from "node:http";
 import type { Socket } from "node:net";
 import net from "node:net";
-
 const blocked = new net.BlockList();
 for (const [base, bits] of [
   ["0.0.0.0", 8],
@@ -60,9 +59,18 @@ export async function resolvePublic(host: string): Promise<string> {
   }
   const answers = await lookup(host, { family: 4, all: true });
   // Reject mixed public/private answers, not just the first result.
-  if (!answers.length || answers.some((a) => !publicIPv4(a.address)))
-    throw new Error("Blocked or unavailable destination");
+  if (!answers.length)
+    throw new EgressFailure("Destination unavailable", "dns");
+  if (answers.some((a) => !publicIPv4(a.address)))
+    throw new EgressFailure("Blocked destination", "policy");
   return answers[0].address;
+}
+class EgressFailure extends Error {
+  constructor(message: string, readonlyKind: string) {
+    super(message);
+    this.kind = readonlyKind;
+  }
+  kind: string;
 }
 export type EgressOptions = {
   resolve?: (host: string) => Promise<string>;
@@ -82,9 +90,33 @@ export async function createEgress(options: EgressOptions = {}) {
   const clients = new Set<Socket>();
   let bytes = 0,
     closed = false,
+    quotaRecorded = false,
     attempts = 0,
     blockedAttempts = 0,
     rateLimited = 0;
+  const reasons: Record<string, number> = {
+    policy: 0,
+    dns: 0,
+    connection: 0,
+    rate: 0,
+    quota: 0,
+    concurrency: 0,
+  };
+  let lastFailure = "";
+  function fail(kind: string, message: string): never {
+    throw new EgressFailure(message, kind);
+  }
+  function record(error: unknown) {
+    const kind = error instanceof EgressFailure ? error.kind : "policy";
+    reasons[kind]++;
+    lastFailure = kind;
+  }
+  function limit() {
+    if (closed || bytes >= maxBytes)
+      fail("quota", "Session traffic limit reached");
+    if (sockets.size >= maxConnections)
+      fail("concurrency", "Session concurrent connection limit reached");
+  }
   const rate = options.connectionRate ?? 30,
     burst = options.connectionBurst ?? 90;
   let tokens = burst,
@@ -99,34 +131,47 @@ export async function createEgress(options: EgressOptions = {}) {
     attempts++;
     if (tokens < 1) {
       rateLimited++;
-      throw new Error("Session connection rate limit reached");
+      fail("rate", "Session connection rate limit reached");
     }
     tokens--;
   }
-
   function track(chunk: Buffer) {
     bytes += chunk.length;
-    if (bytes > maxBytes) {
+    if (bytes >= maxBytes) {
+      if (!quotaRecorded) {
+        quotaRecorded = true;
+        record(new EgressFailure("Session traffic limit reached", "quota"));
+      }
       for (const s of sockets) s.destroy();
       for (const s of clients) s.destroy();
     }
   }
   async function connect(url: URL) {
     admit();
-    if (closed || bytes >= maxBytes || sockets.size >= maxConnections)
-      throw new Error("Session network limit reached");
-    const ip = await resolve(url.hostname);
-    if (!publicIPv4(ip)) throw new Error("Blocked destination");
-    if (closed || bytes >= maxBytes || sockets.size >= maxConnections)
-      throw new Error("Session network limit reached");
+    limit();
+    let ip: string;
+    try {
+      ip = await resolve(url.hostname);
+    } catch (error) {
+      if (error instanceof EgressFailure) throw error;
+      fail("dns", "Destination DNS lookup failed");
+    }
+    if (!publicIPv4(ip)) fail("policy", "Blocked destination");
+    limit();
     const socket = dial(
       ip,
       Number(url.port || (url.protocol === "https:" ? 443 : 80)),
     );
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
-    socket.setTimeout(90_000, () => socket.destroy());
-    socket.on("error", () => socket.destroy());
+    socket.setTimeout(90000, () => {
+      record(new EgressFailure("Connection idle timeout", "connection"));
+      socket.destroy();
+    });
+    socket.on("error", () => {
+      record(new EgressFailure("Upstream connection failed", "connection"));
+      socket.destroy();
+    });
     return socket;
   }
   const server = http.createServer(async (req, res) => {
@@ -137,7 +182,10 @@ export async function createEgress(options: EgressOptions = {}) {
       const url = parseDestination(req.url);
       if (url.protocol !== "http:") throw new Error("Invalid HTTP request");
       socket = await connect(url);
-      const headers = { ...req.headers, host: url.host };
+      const headers: http.OutgoingHttpHeaders = {
+        ...req.headers,
+        host: url.host,
+      };
       for (const key of [
         "proxy-authorization",
         "proxy-connection",
@@ -182,13 +230,15 @@ export async function createEgress(options: EgressOptions = {}) {
         },
       );
       upstream.on("error", () => {
+        record(new EgressFailure("HTTP upstream failed", "connection"));
         if (!res.headersSent) res.writeHead(502);
         res.end();
       });
       res.on("close", () => upstream.destroy());
       req.on("data", track);
       req.pipe(upstream);
-    } catch {
+    } catch (error) {
+      record(error);
       blockedAttempts++;
       socket?.destroy();
       if (!res.headersSent) res.writeHead(403);
@@ -225,7 +275,12 @@ export async function createEgress(options: EgressOptions = {}) {
       target.on("data", track);
       client.pipe(target);
       target.pipe(client);
-    } catch {
+    } catch (error) {
+      record(
+        upstream
+          ? new EgressFailure("Upstream connection failed", "connection")
+          : error,
+      );
       blockedAttempts++;
       upstream?.destroy();
       client.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
@@ -234,12 +289,12 @@ export async function createEgress(options: EgressOptions = {}) {
   server.on("connection", (s) => {
     clients.add(s);
     s.on("close", () => clients.delete(s));
-    s.setTimeout(90_000, () => s.destroy());
+    s.setTimeout(90000, () => s.destroy());
     if (clients.size > maxConnections * 2) s.destroy();
   });
   server.on("upgrade", (_req, s) => s.destroy());
-  server.requestTimeout = 30_000;
-  server.headersTimeout = 15_000;
+  server.requestTimeout = 30000;
+  server.headersTimeout = 15000;
   await new Promise<void>((ok, fail) => {
     server.once("error", fail);
     server.listen(0, "127.0.0.1", ok);
@@ -256,6 +311,15 @@ export async function createEgress(options: EgressOptions = {}) {
         blockedAttempts,
         rateLimited,
         activeConnections: sockets.size,
+        limits: {
+          maxBytes,
+          maxConnections,
+          connectionRate: rate,
+          connectionBurst: burst,
+        },
+        failureReasons: { ...reasons },
+        lastFailure,
+        quotaExhausted: bytes >= maxBytes,
       };
     },
     close() {

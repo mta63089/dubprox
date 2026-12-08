@@ -85,6 +85,55 @@ try {
 } catch {}
 const canvas = $("screen"),
   ctx = canvas.getContext("2d", { alpha: false });
+const audio = new Audio();
+audio.preload = "none";
+let audioEnabled = false;
+function stopAudio() {
+  audioEnabled = false;
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();
+}
+audio.addEventListener("error", () => {
+  if (audioEnabled) {
+    stopAudio();
+    toast("Audio unavailable. Check Connection details.");
+  }
+});
+audio.addEventListener("ended", () => {
+  if (audioEnabled) {
+    stopAudio();
+    toast("Audio stream ended.");
+  }
+});
+async function toggleAudio() {
+  if (audioEnabled) {
+    stopAudio();
+    toast("Audio off.");
+    return;
+  }
+  audioEnabled = true;
+  audio.src = "/api/audio";
+  try {
+    await audio.play();
+    if (audioEnabled) toast("Audio on.");
+  } catch {
+    if (audioEnabled) {
+      stopAudio();
+      toast(
+        "Audio unavailable. Enable server audio and check Connection details.",
+      );
+    }
+  }
+}
+async function stopPage() {
+  try {
+    await api("stop", "POST", {});
+    toast("Page loading stopped.");
+  } catch (e) {
+    toast(e.message);
+  }
+}
 function toast(message) {
   $("toast").textContent = message;
   $("toast").hidden = false;
@@ -116,6 +165,7 @@ function showViewer() {
   document.title = "Dubprox — Remote browser";
 }
 function showLanding(ended = false) {
+  stopAudio();
   if (document.fullscreenElement)
     void document.exitFullscreen().catch(() => {});
   $("viewer").hidden = true;
@@ -159,6 +209,15 @@ function updateState(next) {
   if (pageTitle)
     pageTitle.textContent = next.title || next.url || "Connecting…";
   $("loading-line").hidden = !next.loading;
+  const reload = document.querySelector('[data-action="reload"]');
+  reload.title = next.loading ? "Stop loading" : "Reload";
+  reload.setAttribute("aria-label", reload.title);
+  const reloadIcon = next.loading ? "x" : "refresh";
+  if (reload.dataset.icon !== reloadIcon) {
+    reload.dataset.icon = reloadIcon;
+    reload.replaceChildren();
+    decorate(reload.parentElement);
+  }
   $("viewer-error").textContent = next.error || "";
   $("viewer-error").hidden = !next.error;
   document.querySelector('[data-action="back"]').disabled =
@@ -362,7 +421,11 @@ $("address-form").addEventListener("submit", (e) => {
 document
   .querySelectorAll("[data-action]")
   .forEach((el) =>
-    el.addEventListener("click", () => void action(el.dataset.action)),
+    el.addEventListener("click", () =>
+      el.dataset.action === "reload" && state?.loading
+        ? void stopPage()
+        : void action(el.dataset.action),
+    ),
   );
 async function toggleFullscreen() {
   try {
@@ -514,6 +577,49 @@ function renderPanel(kind) {
     body.append(meta);
     updateClock();
     body.append(
+      tool(
+        audioEnabled ? "Mute audio" : "Enable audio",
+        "Listen to the remote session (optional server support).",
+        "globe",
+        () => {
+          panel.close();
+          void toggleAudio();
+        },
+      ),
+      tool(
+        "Stop page loading",
+        "Cancel an unresponsive navigation.",
+        "x",
+        () => {
+          panel.close();
+          void stopPage();
+        },
+      ),
+      tool(
+        "Open in local browser",
+        "Leave the proxy for this site; your local IP may be exposed.",
+        "arrow-up-right",
+        () => {
+          try {
+            const url = new URL(state?.url ?? "");
+            if (
+              !["http:", "https:"].includes(url.protocol) ||
+              url.username ||
+              url.password
+            )
+              throw new Error();
+            if (
+              confirm(
+                "Open directly in your browser? This request will not use Dubprox.",
+              )
+            )
+              window.open(url.href, "_blank", "noopener,noreferrer");
+            panel.close();
+          } catch {
+            toast("No valid website address.");
+          }
+        },
+      ),
       tool(
         "Display quality",
         "Adjust resolution and streaming quality.",
@@ -700,7 +806,23 @@ function renderPanel(kind) {
           ["Proxy connection attempts", d.connectionAttempts],
           ["Rejected or failed connections", d.blockedAttempts],
           ["Rate-limited connections", d.rateLimited],
-          ["Proxied traffic", `${(d.bytes / 1048576).toFixed(1)} MiB`],
+          [
+            "Proxied traffic",
+            `${(d.bytes / 1048576).toFixed(1)} / ${(d.limits.maxBytes / 1048576).toFixed(0)} MiB`,
+          ],
+          [
+            "Active connections",
+            `${d.activeConnections} / ${d.limits.maxConnections}`,
+          ],
+          ["Traffic budget exhausted", d.quotaExhausted ? "Yes" : "No"],
+          ["Last egress failure", d.lastFailure || "None"],
+          [
+            "Failure categories",
+            Object.entries(d.failureReasons)
+              .map(([key, value]) => `${key}: ${value}`)
+              .join(" · "),
+          ],
+          ["Audio", d.audio],
         ]) {
           const row = element("p");
           row.append(
@@ -743,7 +865,7 @@ function renderPanel(kind) {
       ],
       [
         "Limits.",
-        "Audio, file uploads/downloads, native browser dialogs and DRM are not supported. Some sites block remote or automated browsers. Public IPv4 HTTP(S) on standard ports only.",
+        "Audio is optional and experimental; file uploads/downloads, native browser dialogs and DRM are not supported. Some sites block remote or automated browsers. Public IPv4 HTTP(S) on standard ports only.",
       ],
     ]) {
       const p = element("p");
